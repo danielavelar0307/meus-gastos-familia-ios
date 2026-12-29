@@ -44,7 +44,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Conta e privacidade") {
+                Section {
                     Button {
                         showingPrivacySafari = true
                     } label: {
@@ -58,6 +58,8 @@ struct SettingsView: View {
                         Label("Gerenciar ou excluir minha conta", systemImage: "person.crop.circle.badge.minus")
                             .foregroundStyle(.red)
                     }
+                } header: {
+                    Text("Conta e privacidade")
                 } footer: {
                     Text("Você pode excluir sua conta e todos os seus dados permanentemente a qualquer momento em Ajustes da conta dentro da aba Gastos.")
                 }
