@@ -1,0 +1,195 @@
+name: Build iOS & Upload App Store Connect (Xcode 26)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_to_app_store:
+        description: "Enviar automaticamente o .ipa para o App Store Connect (TestFlight / App Store)?"
+        type: boolean
+        default: true
+      build_number:
+        description: "Número do build (deixe 'auto' para usar o número da execução ou informe 1, 2, 3...)"
+        type: string
+        default: "auto"
+
+concurrency:
+  group: ios-appstore-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Selecionar Xcode 26 e validar SDK iOS 26
+        run: |
+          set -euo pipefail
+          CURRENT_VER=$(xcodebuild -version | head -n 1)
+          echo "Xcode padrão: $CURRENT_VER"
+          if ! echo "$CURRENT_VER" | grep -q "Xcode 26"; then
+            XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE26" ]; then
+              echo "Selecionando $XCODE26..."
+              sudo xcode-select -s "$XCODE26"
+            fi
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
+
+      - name: Validar Info.plist, PrivacyInfo.xcprivacy e AppIcon (sem canal alfa)
+        run: |
+          python3 - <<'PY'
+          import plistlib, struct
+          from pathlib import Path
+
+          info = plistlib.loads(Path("MeusGastosFamilia/Info.plist").read_bytes())
+          assert info.get("ITSAppUsesNonExemptEncryption") is False, "ITSAppUsesNonExemptEncryption deve ser false"
+          assert info.get("NSFaceIDUsageDescription"), "NSFaceIDUsageDescription ausente"
+
+          privacy = plistlib.loads(Path("MeusGastosFamilia/PrivacyInfo.xcprivacy").read_bytes())
+          assert privacy.get("NSPrivacyTracking") is False, "NSPrivacyTracking deve ser false"
+
+          icon_bytes = Path("MeusGastosFamilia/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png").read_bytes()
+          assert icon_bytes[:8] == b"\x89PNG\r\n\x1a\n", "AppIcon não é PNG válido"
+          w, h, bit_depth, color_type = struct.unpack(">IIBB", icon_bytes[16:26])
+          assert (w, h) == (1024, 1024), f"Tamanho inválido do ícone: {w}x{h}"
+          assert color_type == 2, f"AppIcon possui canal alfa ou formato inválido (color_type={color_type}, esperado 2=RGB)"
+          print(f"Validações OK: Info.plist, PrivacyInfo.xcprivacy e AppIcon {w}x{h} RGB opaco.")
+          PY
+
+      - name: Preparar Chave API do App Store Connect (.p8) e número do build
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_API_PRIVATE_KEY_P8: ${{ secrets.ASC_API_PRIVATE_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          for VAR in APPLE_TEAM_ID ASC_API_KEY_ID ASC_ISSUER_ID ASC_API_PRIVATE_KEY_P8; do
+            if [ -z "${!VAR}" ]; then
+              echo "::error::Segredo obrigatório ausente no GitHub Actions: $VAR"
+              exit 1
+            fi
+          done
+
+          mkdir -p "$RUNNER_TEMP/asc" "$HOME/.appstoreconnect/private_keys"
+          KEY_FILE="$RUNNER_TEMP/asc/AuthKey_${ASC_API_KEY_ID}.p8"
+
+          if echo "$ASC_API_PRIVATE_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$ASC_API_PRIVATE_KEY_P8" > "$KEY_FILE"
+          else
+            echo "$ASC_API_PRIVATE_KEY_P8" | base64 --decode > "$KEY_FILE"
+          fi
+          chmod 600 "$KEY_FILE"
+          cp "$KEY_FILE" "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
+
+          if [ "${{ inputs.build_number }}" = "auto" ] || [ -z "${{ inputs.build_number }}" ]; then
+            BUILD_NUM="${GITHUB_RUN_NUMBER}"
+          else
+            BUILD_NUM="${{ inputs.build_number }}"
+          fi
+          echo "BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
+          echo "KEY_FILE=$KEY_FILE" >> "$GITHUB_ENV"
+          echo "Build configurado: versão 1.0.0 (build $BUILD_NUM) | Team ID: $APPLE_TEAM_ID"
+
+      - name: Compilar e arquivar (.xcarchive) com assinatura automática na nuvem
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project MeusGastosFamilia.xcodeproj \
+            -scheme MeusGastosFamilia \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/MeusGastosFamilia.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_FILE" \
+            -authenticationKeyID "$ASC_API_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM"
+
+      - name: Exportar arquivo .ipa assinado para App Store Connect
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>destination</key>
+            <string>export</string>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          PLIST
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/MeusGastosFamilia.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_FILE" \
+            -authenticationKeyID "$ASC_API_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+          ls -lh "$RUNNER_TEMP/export"
+
+      - name: Publicar .ipa como artefato para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeusGastosFamilia-v1.0.0-build-${{ env.BUILD_NUM }}-ipa
+          path: ${{ runner.temp }}/export/*.ipa
+          retention-days: 30
+
+      - name: Validar e enviar .ipa ao App Store Connect (TestFlight / App Store)
+        if: ${{ inputs.upload_to_app_store }}
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          IPA_FILE=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
+          echo "Validando $IPA_FILE..."
+          xcrun altool --validate-app \
+            -f "$IPA_FILE" \
+            -t ios \
+            --apiKey "$ASC_API_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+
+          echo "Enviando $IPA_FILE para o App Store Connect..."
+          xcrun altool --upload-app \
+            -f "$IPA_FILE" \
+            -t ios \
+            --apiKey "$ASC_API_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+
+          echo "Upload concluído com sucesso! O build aparecerá no App Store Connect / TestFlight em alguns minutos."
+
+      - name: Limpar chaves temporárias
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/asc" "$HOME/.appstoreconnect/private_keys"

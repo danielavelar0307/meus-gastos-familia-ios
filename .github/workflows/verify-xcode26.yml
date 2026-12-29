@@ -1,0 +1,39 @@
+name: Verificar Compilação Xcode 26 (iOS 26 SDK)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify-compile:
+    runs-on: macos-26
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Selecionar Xcode 26 e exibir SDKs
+        run: |
+          set -euo pipefail
+          CURRENT_VER=$(xcodebuild -version | head -n 1)
+          echo "Xcode padrão: $CURRENT_VER"
+          if ! echo "$CURRENT_VER" | grep -q "Xcode 26"; then
+            XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE26" ]; then
+              sudo xcode-select -s "$XCODE26"
+            fi
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
+
+      - name: Compilar Release para generic/platform=iOS (sem assinatura)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project MeusGastosFamilia.xcodeproj \
+            -scheme MeusGastosFamilia \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
