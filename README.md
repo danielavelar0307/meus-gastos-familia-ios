@@ -20,5 +20,5 @@ Aplicativo nativo iOS em **SwiftUI + UIKit** preparado para compilação com **X
 ## Como gerar o `.ipa` assinado
 
 1. **Com Mac (Xcode 26+):** abra `MeusGastosFamilia.xcodeproj`, selecione sua conta Apple Developer em **Signing & Capabilities**, escolha **Any iOS Device (arm64)** e execute **Product → Archive → Distribute App → App Store Connect**.
-2. **Sem Mac (Codemagic — mais rápido):** suba esta pasta para um repositório privado no GitHub, conecte ao Codemagic usando o `codemagic.yaml` incluso e sua chave de API do App Store Connect, e inicie o build.
-3. **Sem Mac (GitHub Actions `macos-26`):** suba esta pasta para um repositório privado no GitHub, cadastre os secrets no repositório e execute **Actions → Build iOS IPA & Upload App Store Connect → Run workflow**.
+2. **Sem Mac (GitHub Actions `macos-26` — assinatura automática na nuvem, sem `.p12`):** suba esta pasta para um repositório privado no GitHub, cadastre apenas 4 segredos (`APPLE_TEAM_ID`, `ASC_API_KEY_ID`, `ASC_ISSUER_ID`, `ASC_API_PRIVATE_KEY_P8` com função **Admin**) e execute **Actions → Build iOS & Upload App Store Connect (Xcode 26) → Run workflow**.
+3. **Sem Mac (Codemagic — alternativa pronta):** conecte o repositório privado no Codemagic usando o `codemagic.yaml` incluso e a mesma chave de API do App Store Connect, e inicie o build.
