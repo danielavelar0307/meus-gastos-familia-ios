@@ -2,10 +2,18 @@ name: Verificar Compilação Xcode 26 (iOS 26 SDK)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner macOS"
+        type: choice
+        default: "macos-15"
+        options:
+          - macos-15
+          - macos-26
 
 jobs:
   verify-compile:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 25
 
     steps:
